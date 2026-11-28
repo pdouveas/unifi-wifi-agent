@@ -48,6 +48,8 @@ flowchart LR
 - [Security](#security)
 - [Costs](#costs)
 - [Try it without a real network](#try-it-without-a-real-network)
+- [Development and tests](#development-and-tests)
+- [Releasing a new version](#releasing-a-new-version)
 - [Troubleshooting](#troubleshooting)
 - [Limitations](#limitations)
 - [REST API](#rest-api)
@@ -275,8 +277,8 @@ Without `WEB_PASSWORD` the dashboard is view-only.
   UniFi OS consoles (UDM, Cloud Key Gen2+, UCG) are detected automatically but haven't been tested.
 - UniFi access points with 2.4 / 5 GHz radios. Developed and tested with a **U6+**.
 - A **local admin account** on the controller for the agent (not a Ubiquiti cloud account, no 2FA).
-- **Docker**: a Synology NAS with Container Manager (DSM 7.2+), or any Docker host. Node.js 22.13+ to run it
-  without Docker.
+- **Docker**: a Synology NAS with Container Manager (DSM 7.2+), or any Docker host, on Intel/AMD or ARM (64-bit).
+  Node.js 22.13+ to run it without Docker.
 - Optional but recommended: an **Anthropic API key** (for Claude) and a **Discord bot**.
 
 ---
@@ -312,33 +314,53 @@ Without `WEB_PASSWORD` the dashboard is view-only.
 
 ### 4a. Install on a Synology NAS (DSM portal only)
 
+The NAS only needs **two files**: `docker-compose.yml` and your `.env`. The agent itself is downloaded as a
+ready-made image from GitHub.
+
 1. **Package Center:** install **Container Manager** and **Text Editor**.
-2. **File Station:** in the `docker` shared folder create `unifi-wifi-agent`, upload this project (as a zip) and
-   **Extract here**.
-3. Copy `.env.example` to `.env`, then right-click `.env` → **Open with Text Editor** and fill it in
-   (see [the checklist](#using-it-for-your-own-network-checklist)).
-4. **Container Manager → Project → Create:** name `unifi-wifi-agent`, path `/docker/unifi-wifi-agent`, source
-   **Use existing docker-compose.yml** → Next → Done. The first build takes a few minutes.
-5. Open `http://<nas-ip>:8088` (user `admin`, password = `WEB_PASSWORD`). The version is shown next to the title.
-6. **Protect `.env`:** File Station → right-click `.env` → Properties → Permission → leave only administrators.
-7. **Firewall:** if the Synology firewall is on, allow the Docker network so the agent can reach a controller on
+2. **Get the two files:** on the GitHub page of this project, open `docker-compose.yml` and `.env.example` and use
+   the **Download raw file** button on each (or **Code → Download ZIP** for everything).
+3. **File Station:** in the `docker` shared folder create `unifi-wifi-agent` and upload both files. Rename
+   `.env.example` to `.env`.
+4. Right-click `.env` → **Open with Text Editor** and fill it in
+   (see [the checklist](#using-it-for-your-own-network-checklist)). Set `GITHUB_OWNER` to the GitHub user that
+   publishes the image, in lowercase, and `AGENT_VERSION` to the version you want, e.g. `1.3.0`.
+5. **Only if the image is private:** Container Manager → **Registry → Settings → Add**: URL `https://ghcr.io`,
+   your GitHub username, and as password a GitHub token with the `read:packages` permission.
+6. **Container Manager → Project → Create:** name `unifi-wifi-agent`, path `/docker/unifi-wifi-agent`, source
+   **Use existing docker-compose.yml** → Next → Done. It downloads the image and starts the agent.
+7. Open `http://<nas-ip>:8088` (user `admin`, password = `WEB_PASSWORD`). The version is shown next to the title.
+8. **Protect `.env`:** File Station → right-click `.env` → Properties → Permission → leave only administrators.
+9. **Firewall:** if the Synology firewall is on, allow the Docker network so the agent can reach a controller on
    the same NAS (Control Panel → Security → Firewall → Edit Rules → Create: Ports *All*, Source *Subnet*
    `172.16.0.0` / `255.240.0.0`, *Allow*, placed **above** any Deny rule). Allow port 8088 only from your LAN.
 
-**Updating:** extract the new files over the old ones (keep your `.env`), then Container Manager → Project →
-**Stop** → **Action → Clean** → **Build**. Check the version number on the dashboard. History is kept in the
-`wifi-agent-data` volume.
+**Updating to a new version**
+
+1. Read the new version's entry in [CHANGELOG.md](CHANGELOG.md): it says whether `.env` needs anything new.
+2. Open `.env` with Text Editor and change `AGENT_VERSION`, e.g. `1.3.0` → `1.4.0`. Save.
+3. Container Manager → **Project** → `unifi-wifi-agent` → **Stop** → **Build**. It downloads the new image.
+4. Check the version next to the dashboard title.
+
+**Rolling back:** the same steps with the previous version number. History is kept in the `wifi-agent-data`
+volume across updates and rollbacks.
 
 **After editing `.env`:** Project → **Stop** → **Build** (a plain restart keeps the old settings).
 
 ### 4b. Any other Docker host
 
 ```bash
-cp .env.example .env    # then edit .env
-docker compose up -d --build
+curl -O https://raw.githubusercontent.com/<owner>/unifi-wifi-agent/main/docker-compose.yml
+curl -o .env https://raw.githubusercontent.com/<owner>/unifi-wifi-agent/main/.env.example
+# edit .env, then:
+docker compose up -d
 ```
 
-Open `http://<host>:8088`. Logs: `docker logs -f unifi-wifi-agent`.
+To update, change `AGENT_VERSION` in `.env` and run `docker compose up -d` again.
+
+**Building the image yourself** instead of downloading it: clone the repository and run
+`docker compose -f docker-compose.build.yml up -d --build`. On Synology, rename `docker-compose.build.yml` to
+`docker-compose.yml` and put the whole project in the folder.
 
 ### 5. The first days
 
@@ -355,6 +377,7 @@ Nothing in the code is specific to one network. Everything personal lives in `.e
 | Setting | What to put |
 |---|---|
 | `TZ` | Your timezone, e.g. `Europe/Berlin` or `America/New_York`. Maintenance window and analysis times use it. |
+| `GITHUB_OWNER`, `AGENT_VERSION` | Where to download the image from, and which version |
 | `UNIFI_URL` | Your controller, e.g. `https://192.168.1.2:8443` |
 | `UNIFI_USERNAME`, `UNIFI_PASSWORD` | The local account from setup step 1 |
 | `UNIFI_SITE` | Usually `default`. For other sites, use the short site ID shown in the controller's URL. |
@@ -376,6 +399,8 @@ All settings live in `.env`. Defaults in brackets.
 | Setting | Meaning |
 |---|---|
 | `TZ` [UTC] | Timezone for schedules and the maintenance window |
+| `GITHUB_OWNER` | Lowercase GitHub user that publishes the image (used by `docker-compose.yml`) |
+| `AGENT_VERSION` [latest] | Image version to run, e.g. `1.3.0` |
 | `UNIFI_URL` | Controller address (required) |
 | `UNIFI_USERNAME` / `UNIFI_PASSWORD` | Local controller account (required) |
 | `UNIFI_SITE` [default] | Controller site ID |
@@ -463,6 +488,40 @@ Open <http://localhost:8088>. Approving and applying changes only affects the si
 
 ---
 
+## Development and tests
+
+```bash
+npm install
+npm test                 # unit tests + an end-to-end run against the simulated controller
+npm run mock:offline     # dashboard on http://localhost:8088 with a simulated network
+```
+
+The tests never contact a real controller, Claude or Discord. They also run automatically on GitHub
+(**Actions → CI**) for every push and every pull request.
+
+Dependabot proposes library updates every Monday and GitHub Actions updates monthly. Each proposal is a pull
+request that CI tests; merge it when the checks are green.
+
+---
+
+## Releasing a new version
+
+1. Make the changes and run `npm test`.
+2. Raise the version in `package.json` (`npm version 1.4.0 --no-git-tag-version` updates `package-lock.json` too).
+   Patch = fixes, minor = new features, major = users must change their setup.
+3. Add an entry at the top of [CHANGELOG.md](CHANGELOG.md), saying whether `.env` needs changes.
+4. Commit and push. Wait for the **CI** check to be green.
+5. On GitHub: **Releases → Draft a new release → Choose a tag → type `v1.4.0` → Create new tag**, title `v1.4.0`,
+   paste the CHANGELOG entry as the description → **Publish release**.
+6. **Actions → Release image** builds and publishes `ghcr.io/<owner>/unifi-wifi-agent:1.4.0` (and `1.4`,
+   `latest`). The first build takes 5–10 minutes, later ones a few minutes.
+7. Update the NAS as described in [Updating to a new version](#4a-install-on-a-synology-nas-dsm-portal-only).
+
+The release build checks that the tag matches `package.json` and runs the tests first; if either fails, nothing
+is published.
+
+---
+
 ## Troubleshooting
 
 | Problem | What to check |
@@ -483,7 +542,9 @@ Open <http://localhost:8088>. Approving and applying changes only affects the si
 | *Unknown host name* | You used a domain name: add it to `ALLOWED_HOSTS`. |
 | Times are off by hours | Set `TZ` in `.env` and rebuild. |
 | UniFi keeps changing channels back | Turn off Nightly Channel Optimization / Channel AI on the controller. |
-| Dashboard still shows the old version after an update | The files went to another folder, or the old image was reused: Stop → Clean → delete the `unifi-wifi-agent` image → Build. |
+| Dashboard still shows the old version after an update | Check `AGENT_VERSION` in `.env` was saved, then Stop → Build. If you build the image yourself: Stop → Clean → delete the `unifi-wifi-agent` image → Build. |
+| *set GITHUB_OWNER in .env* | Add `GITHUB_OWNER` (lowercase GitHub username) to `.env`. |
+| Image download fails with *denied* or *unauthorized* | The image is private: add `ghcr.io` under Container Manager → Registry (setup step 4a.5), or make the package public on GitHub. |
 
 ---
 
@@ -541,5 +602,11 @@ src/security.js           login, cross-site and host checks, security headers
 src/sanitize.js           cleaning of untrusted text
 src/db.js                 SQLite storage (Node's built-in node:sqlite)
 public/                   dashboard (HTML, CSS, JS, Chart.js)
-Dockerfile, docker-compose.yml
+tests/                    unit tests and end-to-end smoke test (npm test)
+.github/workflows/        CI (tests) and Release image (Docker build and publish)
+.github/dependabot.yml    automatic update proposals
+Dockerfile                image definition
+docker-compose.yml        run the published image
+docker-compose.build.yml  build the image yourself
+CHANGELOG.md              what changed in each version
 ```
