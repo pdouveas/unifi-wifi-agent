@@ -29,6 +29,7 @@ before(async () => {
       DISCORD_BOT_TOKEN: '',
       DISCORD_CHANNEL_ID: '',
       WEB_PASSWORD: '',
+      RATE_LIMIT_PER_MINUTE: '200',
     },
   });
   child.stdout.on('data', (d) => { output += d; });
@@ -92,4 +93,17 @@ test('actions without the dashboard header or from another site are refused', as
 test('reconnect works', async () => {
   const r = await (await api('/api/reconnect', { method: 'POST' })).json();
   assert.equal(r.controller, 'connected');
+});
+
+// Keep this test LAST: once the limit is reached, further requests from this address are refused for a minute.
+test('a flood of requests is rate-limited', async () => {
+  const first = await api('/api/status');
+  assert.ok(first.headers.get('ratelimit'), 'responses should carry a RateLimit header');
+  const statuses = await Promise.all(Array.from({ length: 250 }, () => api('/api/status').then((r) => r.status)));
+  const limited = statuses.filter((s) => s === 429).length;
+  assert.ok(limited > 0, `expected some 429 responses, got ${limited}`);
+  const body = await (await api('/api/status')).json();
+  assert.match(body.error, /Too many requests/);
+  // the Docker health check is never limited
+  assert.equal((await fetch(base + '/healthz')).status, 200);
 });

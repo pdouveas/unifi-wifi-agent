@@ -5,6 +5,12 @@ All notable changes, newest first. Versions follow [semantic versioning](https:/
 
 Each entry says whether you need to change your `.env`.
 
+## 1.3.1
+
+### Security
+- Rate limiting on the whole dashboard and API: at most `RATE_LIMIT_PER_MINUTE` (default 300) requests per
+  minute from one address; more get `429 Too Many Requests`. Found by GitHub CodeQL. `.env`: nothing required.
+
 ## 1.3.0
 
 ### Added
