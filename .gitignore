@@ -1,0 +1,23 @@
+# secrets and local settings — never commit
+.env
+.env.*
+!.env.example
+
+# runtime data
+data/
+data-*/
+*.db
+*.db-shm
+*.db-wal
+
+# dependencies, build output, archives
+node_modules/
+*.zip
+*.log
+
+# editor / tool folders
+.claude/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
