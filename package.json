@@ -1,0 +1,23 @@
+{
+  "name": "unifi-wifi-agent",
+  "version": "1.2.0",
+  "description": "AI agent that monitors a UniFi controller and tunes access point radios, with dashboard and Discord approvals",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env src/index.js",
+    "mock": "node --env-file-if-exists=.env src/index.js --mock",
+    "mock:offline": "node src/index.js --mock"
+  },
+  "license": "MIT",
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "chart.js": "^4.6.2",
+    "discord.js": "^14.28.1",
+    "express": "^5.3.0",
+    "undici": "^8.14.0"
+  }
+}
