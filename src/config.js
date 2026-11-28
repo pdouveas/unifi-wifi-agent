@@ -53,6 +53,8 @@ export const config = {
     // Dashboard password (user "admin"). Without it the dashboard is view-only.
     password: env.WEB_PASSWORD || '',
     publicUrl: env.PUBLIC_URL || '',
+    // Maximum requests per minute from one address (protects against floods). Normal use is about 15 per minute.
+    rateLimitPerMinute: num(env.RATE_LIMIT_PER_MINUTE, 300),
     // Extra host names (with dots) you use to open the dashboard, e.g. "nas.example.com"
     allowedHosts: [...list(env.ALLOWED_HOSTS), ...(env.PUBLIC_URL ? [safeHost(env.PUBLIC_URL)] : [])].map((h) => h.toLowerCase()).filter(Boolean),
   },

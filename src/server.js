@@ -1,5 +1,6 @@
 // REST API + static dashboard.
 import express from 'express';
+import { rateLimit } from 'express-rate-limit';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { db, now, kvGet, logEvent } from './db.js';
@@ -16,6 +17,15 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 export function startServer(unifi) {
   const app = express();
   app.disable('x-powered-by');
+  // First line of defence: limit how many requests one address can make, before any other work is done
+  app.use(rateLimit({
+    windowMs: 60_000,
+    limit: config.web.rateLimitPerMinute,
+    standardHeaders: 'draft-8',
+    legacyHeaders: false,
+    skip: (req) => req.path === '/healthz', // Docker's health check
+    message: { error: 'Too many requests. Please wait a minute and try again.' },
+  }));
   app.use(securityMiddleware());
   app.use(express.json({ limit: '10kb' }));
   app.get('/healthz', (req, res) => res.json({ ok: true }));

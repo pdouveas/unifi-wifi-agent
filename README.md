@@ -415,6 +415,7 @@ All settings live in `.env`. Defaults in brackets.
 | `WEB_PASSWORD` | Dashboard password, user `admin` (empty = view-only) |
 | `PUBLIC_URL` | Dashboard address for links in Discord |
 | `ALLOWED_HOSTS` | Extra host names (with dots) used to open the dashboard; IPs and LAN names always work |
+| `RATE_LIMIT_PER_MINUTE` [300] | Maximum requests per minute from one address |
 | `AUTONOMY` [approve] | `approve`, `auto` or `monitor` |
 | `POLL_SECONDS` [60] | How often to read the controller |
 | `ANALYZE_AT` [21:00] | Daily analysis times, comma-separated |
@@ -451,6 +452,8 @@ All settings live in `.env`. Defaults in brackets.
 - **Limited blast radius:** only channel, width and transmit power can change, and every change can be undone.
 - **Container:** unprivileged user, read-only filesystem, all Linux capabilities dropped, `no-new-privileges`,
   memory limit.
+- **Flood protection:** at most `RATE_LIMIT_PER_MINUTE` (default 300) requests per minute from one address,
+  checked before anything else; normal use is about 15.
 - **Costs:** *Analyze now* limited to once per 10 minutes.
 
 **Your part**
@@ -563,7 +566,8 @@ is published.
 ## REST API
 
 Used by the dashboard. All endpoints except `/healthz` require the dashboard login. POST requests also need the
-header `X-Wifi-Agent: 1` and must come from the same origin.
+header `X-Wifi-Agent: 1` and must come from the same origin. More than `RATE_LIMIT_PER_MINUTE` requests per minute
+from one address get `429 Too Many Requests`.
 
 | Method | Path | Purpose |
 |---|---|---|
