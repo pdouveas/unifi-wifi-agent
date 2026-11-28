@@ -85,6 +85,7 @@ function validate(p, ctx) {
   if (ap.state !== 1) return 'AP offline';
   const r = ap.radios.find((x) => x.band === p.band);
   if (!r) return 'AP has no such radio';
+  if (p.band === '6e') return '6 GHz radios are monitored but not tuned yet';
   if (config.agent.excludeRadios.includes(`${ap.mac}:${p.band}`.toLowerCase())) return 'radio excluded by user';
   const lock = radioLock(ap.mac, p.band);
   if (lock) return `locked (${lock})`;
