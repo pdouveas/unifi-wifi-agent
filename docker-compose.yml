@@ -1,7 +1,9 @@
+# Runs the ready-made image that GitHub builds for every release.
+# Set GITHUB_OWNER and AGENT_VERSION in .env. To update or roll back: change AGENT_VERSION, then Stop → Build.
+# (To build the image yourself from these files instead, use docker-compose.build.yml.)
 services:
   wifi-agent:
-    build: .
-    image: unifi-wifi-agent:latest
+    image: ghcr.io/${GITHUB_OWNER:?set GITHUB_OWNER in .env}/unifi-wifi-agent:${AGENT_VERSION:-latest}
     container_name: unifi-wifi-agent
     restart: unless-stopped
     env_file: .env
@@ -18,9 +20,7 @@ services:
     security_opt:
       - no-new-privileges:true
     mem_limit: 512m
-    # (no pids_limit: Synology's kernel doesn't support it and Docker would only print a warning)
 
 volumes:
-  # A named volume is used (instead of a ./data folder) so the unprivileged user can write to it
-  # without changing folder permissions on the NAS.
+  # Same volume name as before, so switching from building to downloading keeps your history.
   wifi-agent-data:
