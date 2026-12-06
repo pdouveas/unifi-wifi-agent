@@ -1,8 +1,8 @@
 // Orchestrates an analysis run: snapshot -> rules -> Claude -> guardrails -> proposals.
 import { db, now, logEvent, hydrate, updateProposal, getProposal } from '../db.js';
 import { config } from '../config.js';
-import { live, radioStats } from '../collector.js';
-import { runRules, describeChange } from './rules.js';
+import { live, radioStats, badDays } from '../collector.js';
+import { runRules, describeChange, notSustained2g } from './rules.js';
 import { aiEnabled, aiReview } from './ai.js';
 import { candidateChannels, spanFor, overlaps, supportsWidth, BAND_LABEL } from './channels.js';
 import { notify } from '../notify/index.js';
@@ -11,15 +11,50 @@ let running = false;
 
 const round = (v, d = 1) => (v == null ? null : Math.round(v * 10 ** d) / 10 ** d);
 
+/** Hours a radio must rest after a change: longer for 2.4 GHz in smart-device mode. */
+export function cooldownHoursFor(band) {
+  return band === 'ng' && config.agent.smartDeviceMode2g ? config.agent.cooldownHours2g : config.agent.cooldownHours;
+}
+
+const POWER_LEVEL = { low: 1, medium: 2, high: 3, auto: 3 };
+
 function radioLock(apMac, band) {
-  const cooldownSince = now() - config.agent.cooldownHours * 3600_000;
+  const hours = cooldownHoursFor(band);
+  const cooldownSince = now() - hours * 3600_000;
   const recent = db.prepare(`SELECT id, status, applied_at FROM proposals WHERE ap_mac = ? AND band = ?
      AND (status IN ('approved','applying','verifying') OR (applied_at IS NOT NULL AND applied_at > ?))
      ORDER BY id DESC LIMIT 1`).get(apMac, band, cooldownSince);
   if (!recent) return null;
   if (['approved', 'applying', 'verifying'].includes(recent.status)) return `change #${recent.id} is ${recent.status}`;
-  return `cooldown until ${new Date(recent.applied_at + config.agent.cooldownHours * 3600_000).toISOString()}`;
+  return `cooldown until ${new Date(recent.applied_at + hours * 3600_000).toISOString()}`;
 }
+
+/**
+ * The radio's recent channel moves (last SETTLE_DAYS):
+ *  left    – channels it moved away from (rolled-back moves don't count: the agent itself went back)
+ *  settled – the latest channel move that made no measurable difference → leave the channel alone until `until`
+ */
+export function channelHistory(apMac, band) {
+  const days = config.agent.settleDays;
+  const rows = db.prepare(`SELECT id, status, change_json, previous_json, result_json, applied_at FROM proposals
+     WHERE ap_mac = ? AND band = ? AND applied_at IS NOT NULL AND applied_at > ? ORDER BY applied_at`)
+    .all(apMac, band, now() - days * 86400_000);
+  const left = new Map(); // channel -> when it was left
+  let settled = null;
+  for (const r of rows) {
+    const change = JSON.parse(r.change_json || '{}');
+    if (change.channel == null) continue;
+    const prev = JSON.parse(r.previous_json || '{}');
+    if (r.status !== 'rolled_back' && Number(prev.channel)) left.set(Number(prev.channel), r.applied_at);
+    const verdict = r.result_json ? JSON.parse(r.result_json).verdict : null;
+    if (r.status === 'kept' && ['neutral', 'unknown', 'inconclusive'].includes(verdict)) {
+      settled = { id: r.id, until: r.applied_at + days * 86400_000 };
+    }
+  }
+  return { left, settled };
+}
+
+const day = (ts) => new Date(ts).toISOString().slice(0, 10);
 
 function recentlyRefused(apMac, band, change) {
   const since = now() - 14 * 86400_000;
@@ -39,6 +74,8 @@ export function buildSnapshot() {
     const apOut = { mac: ap.mac, name: ap.name, model: ap.model, online: ap.state === 1, radios: [] };
     for (const r of ap.radios) {
       const st = radioStats(ap.mac, r.band, since);
+      const days = badDays(ap.mac, r.band, 7);
+      const moves = channelHistory(ap.mac, r.band);
       const lock = radioLock(ap.mac, r.band);
       const excluded = config.agent.excludeRadios.includes(`${ap.mac}:${r.band}`.toLowerCase());
       const stats = {
@@ -49,19 +86,24 @@ export function buildSnapshot() {
         clients_avg: round(st.num_sta), clients_peak: st.num_sta_max,
         satisfaction_avg: round(st.satisfaction), retry_pct_avg: round(st.retry_pct),
         client_signal_avg_dbm: round(st.avg_rssi), client_rate_avg_mbps: round(st.avg_rate, 0),
+        congested_days_last_7: days.bad, days_with_enough_data: days.judged,
       };
       apOut.radios.push({
         band: r.band, band_label: BAND_LABEL[r.band], channel: r.channel, channel_setting: r.channel_setting,
         width: r.width, tx_power_mode: r.tx_power_mode, tx_power_dbm: r.tx_power,
         locked: lock || (excluded ? 'excluded by user' : null), stats,
+        recently_left_channels: [...moves.left.keys()],
+        channel_settled_until: moves.settled ? day(moves.settled.until) : null,
       });
       if (ap.state === 1) {
         radios.push({
           ap_mac: ap.mac, ap_name: ap.name, band: r.band, channel: r.channel, width: r.width,
           tx_power_mode: r.tx_power_mode, locked: !!lock || excluded,
+          avoid_channels: [...moves.left.keys()], channel_settled: !!moves.settled,
           stats: {
             cu_total: st.cu_total, interference: st.interference, num_sta: st.num_sta, satisfaction: st.satisfaction,
             retry_pct: st.retry_pct, avg_rssi: st.avg_rssi, busy_samples: st.busy_samples,
+            bad_days: days.bad,
           },
         });
       }
@@ -79,7 +121,7 @@ export function buildSnapshot() {
   return { aps, radios, neighbors, history };
 }
 
-function validate(p, ctx) {
+export function validate(p, ctx) {
   const ap = live.aps.find((a) => a.mac === p.ap_mac);
   if (!ap) return 'unknown AP';
   if (ap.state !== 1) return 'AP offline';
@@ -111,7 +153,33 @@ function validate(p, ctx) {
     }
   }
   if (c.tx_power_mode && !['low', 'medium', 'high', 'auto'].includes(c.tx_power_mode)) return 'bad power mode';
+
+  // Smart-device mode for 2.4 GHz: stability first
+  if (p.band === 'ng' && config.agent.smartDeviceMode2g) {
+    if (c.tx_power_mode && POWER_LEVEL[c.tx_power_mode] < POWER_LEVEL[r.tx_power_mode]) {
+      return 'smart-device mode: 2.4 GHz power is never lowered (distant sensors and cameras need the signal)';
+    }
+    if (c.channel != null) {
+      const days = badDays(ap.mac, 'ng', 7);
+      if (notSustained2g({ band: 'ng', stats: { bad_days: days.bad } })) {
+        return `smart-device mode: 2.4 GHz was congested on only ${days.bad} of the last 7 days ` +
+          `(at least ${config.agent.problemDays2g} needed before a channel change)`;
+      }
+    }
+  }
   if (recentlyRefused(ap.mac, p.band, c)) return 'same change was rejected or rolled back in the last 14 days';
+
+  // No ping-pong
+  if (c.channel != null) {
+    const h = channelHistory(ap.mac, p.band);
+    if (h.left.has(c.channel)) {
+      return `no ping-pong: this radio left channel ${c.channel} on ${day(h.left.get(c.channel))}; ` +
+        `it won't go back within ${config.agent.settleDays} days`;
+    }
+    if (h.settled) {
+      return `change #${h.settled.id} made no measurable difference; leaving the channel alone until ${day(h.settled.until)}`;
+    }
+  }
 
   // Don't let two of our APs end up overlapping because of this run's changes
   // (ctx.plan holds every own radio's channel, including changes already accepted in this run)
@@ -166,6 +234,17 @@ export async function analyze(trigger = 'schedule') {
             max_width_5g: config.agent.maxWidth5g,
             available_channels: live.channels,
             max_changes_per_night: config.agent.maxChangesPerWindow,
+            cooldown_hours: { '2.4 GHz': cooldownHoursFor('ng'), '5 GHz': cooldownHoursFor('na') },
+            ...(config.agent.smartDeviceMode2g ? {
+              band_roles: {
+                '2.4 GHz': 'smart-home devices (sensors, plugs, cameras): stability first, link speed irrelevant',
+                '5 GHz': 'daily-use devices (phones, laptops): speed matters',
+              },
+              smart_device_mode_2g: {
+                min_congested_days_for_channel_change: config.agent.problemDays2g,
+                power_may_be_lowered: false,
+              },
+            } : {}),
           },
           access_points: snap.aps,
           neighbor_networks: snap.neighbors.slice(0, 40), // the strongest 40 are what matter

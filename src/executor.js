@@ -80,9 +80,17 @@ export async function rollback(unifi, p, why) {
   }
 }
 
-export function compare(before, after) {
+// What counts as a real change in each metric. Negative = a drop, positive = a rise.
+const METRICS = [
+  { key: 'satisfaction', label: 'satisfaction', unit: '', worse: -5, better: +2 },
+  { key: 'retry_pct', label: 'retries', unit: '%', worse: +5, better: -2 },
+  { key: 'interference', label: 'interference', unit: '%', worse: +15, better: -8 },
+  { key: 'avg_rate_pct', label: 'client speed', unit: ' Mbps', worse: -25, better: +10, speed: true, shown: 'avg_rate', digits: 0 },
+];
+
+function deltas(before, after) {
   const d = (k) => (before[k] != null && after[k] != null ? after[k] - before[k] : null);
-  const delta = {
+  return {
     satisfaction: d('satisfaction'),
     retry_pct: d('retry_pct'),
     interference: d('interference'),
@@ -90,35 +98,56 @@ export function compare(before, after) {
     avg_rate_pct: before.avg_rate && after.avg_rate ? ((after.avg_rate - before.avg_rate) / before.avg_rate) * 100 : null,
     avg_rssi: d('avg_rssi'),
   };
+}
+
+/**
+ * The network's natural day-to-day swing: how much each metric moved between two days when nothing was changed.
+ * Returns null when the control day doesn't have enough data.
+ */
+export function naturalSwing(control, before) {
+  if ((control?.busy_samples ?? 0) < MIN_BUSY_SAMPLES || (before?.busy_samples ?? 0) < MIN_BUSY_SAMPLES) return null;
+  const d = deltas(control, before);
+  return Object.fromEntries(METRICS.map((m) => [m.key, d[m.key] == null ? null : Math.abs(d[m.key])]));
+}
+
+/**
+ * Compare a radio before and after a change.
+ * options.ignoreSpeed: don't judge by link speed (smart-home devices on 2.4 GHz don't need speed).
+ * options.noise: the natural day-to-day swing (from naturalSwing). An effect only counts as "better" if it is bigger
+ *   than that swing, and as "worse" if it is bigger than half of it (undoing is safer than claiming success).
+ *   Effects inside the swing make the verdict "inconclusive".
+ */
+export function compare(before, after, { ignoreSpeed = false, noise = null } = {}) {
+  const delta = deltas(before, after);
   const worse = [];
   const better = [];
-  if (delta.satisfaction != null) {
-    if (delta.satisfaction <= -5) worse.push(`satisfaction ${fmt(before.satisfaction)} → ${fmt(after.satisfaction)}`);
-    if (delta.satisfaction >= 2) better.push(`satisfaction ${fmt(before.satisfaction)} → ${fmt(after.satisfaction)}`);
+  const unclear = [];
+  for (const m of METRICS) {
+    const d = delta[m.key];
+    if (d == null || (m.speed && ignoreSpeed)) continue;
+    const n = noise?.[m.key] ?? null;
+    const shown = m.shown || m.key;
+    const text = `${m.label} ${fmt(before[shown], m.digits)}${m.unit} → ${fmt(after[shown], m.digits)}${m.unit}` +
+      (n != null ? ` (normal day-to-day swing ±${fmt(n, m.digits)}${m.speed ? '%' : m.unit})` : '');
+    const crosses = (limit) => Math.sign(limit) * d >= Math.abs(limit);
+    if (crosses(m.worse)) (n == null || Math.abs(d) > n * 0.5 ? worse : unclear).push(text);
+    else if (crosses(m.better)) (n == null || Math.abs(d) > n ? better : unclear).push(text);
   }
-  if (delta.retry_pct != null) {
-    if (delta.retry_pct >= 5) worse.push(`retries ${fmt(before.retry_pct)}% → ${fmt(after.retry_pct)}%`);
-    if (delta.retry_pct <= -2) better.push(`retries ${fmt(before.retry_pct)}% → ${fmt(after.retry_pct)}%`);
-  }
-  if (delta.interference != null) {
-    if (delta.interference >= 15) worse.push(`interference ${fmt(before.interference)}% → ${fmt(after.interference)}%`);
-    if (delta.interference <= -8) better.push(`interference ${fmt(before.interference)}% → ${fmt(after.interference)}%`);
-  }
-  if (delta.avg_rate_pct != null) {
-    if (delta.avg_rate_pct <= -25) worse.push(`client speed ${fmt(before.avg_rate, 0)} → ${fmt(after.avg_rate, 0)} Mbps`);
-    if (delta.avg_rate_pct >= 10) better.push(`client speed ${fmt(before.avg_rate, 0)} → ${fmt(after.avg_rate, 0)} Mbps`);
-  }
-  const verdict = worse.length ? 'worse' : better.length ? 'better' : 'neutral';
-  return { verdict, worse, better, delta };
+  const verdict = worse.length ? 'worse' : better.length ? 'better' : unclear.length ? 'inconclusive' : 'neutral';
+  return { verdict, worse, better, unclear, delta, noise };
 }
 const fmt = (v, d = 1) => (v == null ? '?' : Math.round(v * 10 ** d) / 10 ** d);
 
 async function verify(unifi, p) {
   const start = p.applied_at + SETTLE_MS;
   const elapsed = now() - start;
+  // Three windows of equal length (a full day with the default VERIFY_HOURS=24):
+  //   control = two periods before the change, before = the period just before it, after = since the change
+  const len = now() - start;
   const after = radioStats(p.ap_mac, p.band, start, now());
-  // Compare with the same hours of the previous day (traffic follows a daily rhythm)
-  let before = radioStats(p.ap_mac, p.band, start - 86400_000, now() - 86400_000);
+  let before = radioStats(p.ap_mac, p.band, start - len, start);
+  const control = radioStats(p.ap_mac, p.band, start - 2 * len, start - len);
+  const noise = naturalSwing(control, before);
   if ((before.busy_samples ?? 0) < MIN_BUSY_SAMPLES) before = p.baseline || before;
 
   if ((after.busy_samples ?? 0) < MIN_BUSY_SAMPLES || (before.busy_samples ?? 0) < MIN_BUSY_SAMPLES) {
@@ -127,7 +156,7 @@ async function verify(unifi, p) {
     notify.proposalUpdated(getProposal(p.id));
     return;
   }
-  const result = compare(before, after);
+  const result = compare(before, after, { ignoreSpeed: p.band === 'ng' && config.agent.smartDeviceMode2g, noise });
   result.before = before;
   result.after = after;
   if (result.verdict === 'worse') {
@@ -138,9 +167,37 @@ async function verify(unifi, p) {
   updateProposal(p.id, { status: 'kept', verified_at: now(), result_json: JSON.stringify(result) });
   logEvent('change', `Verified #${p.id}: ${result.verdict}`, result);
   notify.proposalUpdated(getProposal(p.id));
-  notify.alert(result.verdict === 'better'
-    ? `✅ **#${p.id}** ${p.title} improved things: ${result.better.join(', ')}`
-    : `➖ **#${p.id}** ${p.title}: no measurable difference, keeping it.`);
+  notify.alert({
+    better: `✅ **#${p.id}** ${p.title} improved things: ${result.better.join(', ')}`,
+    inconclusive: `❔ **#${p.id}** ${p.title}: inconclusive. The changes (${result.unclear.join(', ')}) are within ` +
+      'the network\'s normal day-to-day swing. Keeping it, and leaving this channel alone for a while.',
+  }[result.verdict] || `➖ **#${p.id}** ${p.title}: no measurable difference, keeping it.`);
+}
+
+/**
+ * One change per AP at a time: another change on this AP that is being applied or measured, or null.
+ * (Measuring two changes on the same AP at once mixes up their results.)
+ */
+export function apBusyWith(apMac, exceptId = -1) {
+  return db.prepare(`SELECT id, ap_name, title, applied_at FROM proposals
+     WHERE ap_mac = ? AND id != ? AND status IN ('applying', 'verifying') ORDER BY id LIMIT 1`).get(apMac, exceptId) || null;
+}
+
+const waitingNoted = new Set(); // proposals whose "waiting" reason was already logged
+
+/** Apply p unless its AP is busy; returns true if applied. */
+async function applyIfApFree(unifi, p) {
+  const other = apBusyWith(p.ap_mac, p.id);
+  if (other) {
+    if (!waitingNoted.has(p.id)) {
+      waitingNoted.add(p.id);
+      logEvent('info', `#${p.id} waits: change #${other.id} on ${other.ap_name} is still being measured (one change per AP at a time)`);
+    }
+    return false;
+  }
+  waitingNoted.delete(p.id);
+  await apply(unifi, p);
+  return true;
 }
 
 export async function executorTick(unifi) {
@@ -148,17 +205,16 @@ export async function executorTick(unifi) {
   busy = true;
   try {
     if (config.agent.autonomy !== 'monitor') {
-      // "Apply now" requests go immediately
+      // "Apply now" requests go immediately (decide() already refuses them for a busy AP)
       const urgent = db.prepare("SELECT * FROM proposals WHERE status = 'approved' AND apply_now = 1 ORDER BY id").all().map(hydrate);
-      for (const p of urgent) await apply(unifi, p);
+      for (const p of urgent) await applyIfApFree(unifi, p);
 
       if (inMaintenanceWindow()) {
         let budget = config.agent.maxChangesPerWindow - appliedInCurrentWindow();
         const queue = db.prepare("SELECT * FROM proposals WHERE status = 'approved' ORDER BY id").all().map(hydrate);
         for (const p of queue) {
           if (budget <= 0) break;
-          await apply(unifi, p);
-          budget--;
+          if (await applyIfApFree(unifi, p)) budget--;
         }
       }
     }
@@ -190,6 +246,12 @@ export async function decide(unifi, id, action, who) {
     updateProposal(id, { status: 'approved', decided_by: who, decided_at: now() });
     logEvent('info', `#${id} approved by ${who} (applies in maintenance window ${config.agent.maintenanceWindow})`);
   } else if (action === 'apply_now') {
+    const other = apBusyWith(p.ap_mac, id);
+    if (other) {
+      const until = new Date(other.applied_at + config.agent.verifyHours * 3600_000).toLocaleString();
+      throw new Error(`Change #${other.id} on ${other.ap_name} is still being measured (until about ${until}). ` +
+        'Use Approve instead: it will be applied in the first maintenance window after that.');
+    }
     updateProposal(id, { status: 'approved', apply_now: 1, decided_by: who, decided_at: now() });
     logEvent('info', `#${id} approved by ${who} to apply now`);
     setTimeout(() => executorTick(unifi), 100);
