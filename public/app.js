@@ -122,6 +122,7 @@ async function loadProposals() {
     if (r.better?.length) res = `<span style="color:var(--good)">${esc(r.better.join(', '))}</span>`;
     else if (r.worse?.length) res = `<span style="color:var(--bad)">${esc(r.worse.join(', '))}</span>`;
     else if (r.verdict === 'neutral') res = 'No measurable change';
+    else if (r.verdict === 'inconclusive') res = `<span title="${esc((r.unclear || []).join(', '))}">Inconclusive: within the normal day-to-day swing</span>`;
     else if (r.error) res = esc(r.error);
     else if (r.note) res = esc(r.note);
     const undo = state.canAct && ['verifying', 'kept'].includes(p.status) ? `<button class="btn small" data-act="rollback" data-id="${p.id}">Undo</button>` : '';

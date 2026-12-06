@@ -21,7 +21,7 @@ flowchart LR
   D -- approve --> EX[Executor]
   W -- approve --> EX
   EX -- 03:00-05:00 --> C
-  EX --> V[Verify after 12 h]
+  EX --> V[Verify after 24 h]
   V -- worse --> RB[Automatic rollback]
 ```
 
@@ -39,6 +39,9 @@ flowchart LR
   - [5. Proposals and your decision](#5-proposals-and-your-decision)
   - [6. Applying changes](#6-applying-changes)
   - [7. Verification and automatic rollback](#7-verification-and-automatic-rollback)
+  - [Smart-device mode for 2.4 GHz](#smart-device-mode-for-24-ghz)
+  - [No ping-pong](#no-ping-pong)
+  - [One change per AP at a time](#one-change-per-ap-at-a-time)
 - [Discord](#discord)
 - [Web dashboard](#web-dashboard)
 - [Requirements](#requirements)
@@ -66,7 +69,7 @@ flowchart LR
 | **Protects** | Every suggestion must pass a set of safety rules: legal channels only, no DFS unless allowed, no new overlap between your own APs, cooldowns, never repeating a change you rejected. |
 | **Asks** | Suggestions arrive on Discord and the dashboard with the exact numbers behind them. You press **Approve**, **Reject** or **Apply now**. |
 | **Acts carefully** | Approved changes are applied in a night-time maintenance window, at most a few per night. |
-| **Checks itself** | 12 hours later it compares client experience before and after. If things got worse it **rolls the change back automatically** and tells you. You can always press **Undo**. |
+| **Checks itself** | A day later it compares client experience before and after, against the network's own day-to-day swing. If things got worse it **rolls the change back automatically** and tells you. You can always press **Undo**. |
 
 ---
 
@@ -129,8 +132,11 @@ Radios with the most clients are handled first, so they get first pick of clean 
 | 5 GHz at 80 MHz or wider, congested, and a 40 MHz channel scores at least 15 points better | Narrow to 40 MHz (a clean 40 beats a crowded 80) |
 | 5 GHz narrower than 80 MHz, interference < 15 %, and a clean 80 MHz block exists (score ≤ 8) | Widen to 80 MHz for more speed |
 | 2.4 GHz wider than 20 MHz | Back to 20 MHz |
-| 2.4 GHz at High/Auto power with two or more APs | Medium power: smaller overlapping cells, more clients move to 5 GHz |
+| 2.4 GHz at High/Auto power with two or more APs (not in smart-device mode) | Medium power: smaller overlapping cells, more clients move to 5 GHz |
 | 5 GHz clients average weaker than −72 dBm and power is Low/Medium | High power |
+
+In smart-device mode, a 2.4 GHz channel move also needs congestion on at least `PROBLEM_DAYS_2G` of the last
+7 days, and channels the radio left recently are skipped (see [No ping-pong](#no-ping-pong)).
 
 ### 3. Analysis: Claude review
 
@@ -140,7 +146,9 @@ If an Anthropic API key is set, the agent sends Claude a snapshot of the network
 - the 40 strongest neighbouring networks;
 - the rule engine's channel scores and its candidate suggestions;
 - the last 30 days of changes and their outcomes (kept, rolled back, rejected);
-- the constraints: allowed channels, DFS on/off, maximum width, changes per night.
+- for each radio: on how many of the last 7 days it was congested, and which channels it left recently;
+- the constraints: allowed channels, DFS on/off, maximum width, changes per night, cooldowns, and what each band
+  is for in smart-device mode.
 
 No passwords, keys, client names or MAC addresses of client devices are sent.
 
@@ -160,7 +168,7 @@ the dashboard and in Discord with the reason.
 - The AP exists, is online, and has that radio.
 - The radio is not 6 GHz and not listed in `EXCLUDE_RADIOS`.
 - The radio is not **locked**: no other change for it is approved, being applied or being measured, and it
-  wasn't changed in the last `COOLDOWN_HOURS` (default 48 h).
+  wasn't changed in the last `COOLDOWN_HOURS` (default 48 h; 14 days for 2.4 GHz in smart-device mode).
 - Something actually changes (no-op fields are dropped).
 - 2.4 GHz stays at 20 MHz; 5 GHz width is 20/40/80/160 and at most `MAX_WIDTH_5G`.
 - The channel is in the controller's list of legal channels for your country; DFS channels only if `ALLOW_DFS=true`;
@@ -168,6 +176,9 @@ the dashboard and in Discord with the reason.
 - Power mode is one of Low / Medium / High / Auto.
 - The **same change** was not rejected by you or rolled back in the last 14 days.
 - The change doesn't make the radio overlap **more** of your own APs than it does now.
+- **No ping-pong:** not back to a channel left in the last `SETTLE_DAYS`, and no channel change on a radio whose
+  last channel move made no measurable difference.
+- **Smart-device mode (2.4 GHz):** power is never lowered, and a channel change needs a lasting problem.
 
 ### 5. Proposals and your decision
 
@@ -185,7 +196,7 @@ stateDiagram-v2
   approved --> applying: maintenance window / Apply now
   applying --> verifying: change sent to controller
   applying --> failed: controller error
-  verifying --> kept: better or no difference
+  verifying --> kept: better, no difference or inconclusive
   verifying --> rolled_back: worse (automatic) / Undo
   kept --> rolled_back: Undo
 ```
@@ -201,21 +212,84 @@ How much the agent may do on its own is set by `AUTONOMY`:
 ### 6. Applying changes
 
 - **Approve** → applied in the next maintenance window (`MAINTENANCE_WINDOW`, default 03:00–05:00, your
-  `TZ`), at most `MAX_CHANGES_PER_WINDOW` (default 2) per night, oldest first.
-- **Apply now** → applied immediately.
+  `TZ`), at most `MAX_CHANGES_PER_WINDOW` (default 2) per night, oldest first, one per AP at a time.
+- **Apply now** → applied immediately, unless another change on the same AP is still being measured.
 - Before applying, the agent saves the radio's exact previous settings (including "auto" channel) and a
   24-hour baseline of its metrics.
 - Clients on the changed radio reconnect, which usually takes a few seconds.
 
 ### 7. Verification and automatic rollback
 
-`VERIFY_HOURS` (default 12) after a change, the agent compares the radio's metrics since the change (ignoring
-the first 10 minutes while clients reconnect) with **the same hours of the previous day**, because Wi-Fi traffic
-follows a daily rhythm. It needs at least 20 samples with clients on both sides; otherwise it keeps waiting, up
-to 48 hours, and then keeps the change as "not enough activity to judge".
+`VERIFY_HOURS` (default 24, a full day-and-night cycle) after a change, the agent compares three periods of the
+same length, ignoring the first 10 minutes after the change while clients reconnect:
+
+```
+ control (2 periods before)   before (just before)      after (since the change)
+ ├────────────────────────┤  ├────────────────────────┤  ├────────────────────────┤
+             └──── natural swing ───┘   ▲ change            │
+                 (nothing changed)                          │
+                                        └── effect ─────────┘
+```
+
+The **natural swing** is how much each metric moved between the two periods before the change, when nothing was
+changed. Wi-Fi metrics, retries on a crowded 2.4 GHz band in particular, vary a lot by themselves; an effect smaller
+than that swing can't be told apart from an ordinary day.
 
 | Counts as **worse** (any one) | Counts as **better** (any one) |
 |---|---|
+| Satisfaction down 5 or more | Satisfaction up 2 or more |
+| Retries up 5 percentage points or more | Retries down 2 points or more |
+| Interference up 15 points or more | Interference down 8 points or more |
+| Client link speed down 25 % or more | Client link speed up 10 % or more |
+
+...and, when the swing is known:
+
+- **better** only if the effect is also **bigger than the natural swing**;
+- **worse** if the effect is bigger than **half** the swing. The agent undoes changes more readily than it claims
+  success.
+
+Link speed is ignored for 2.4 GHz in smart-device mode. The agent needs at least 20 samples with clients in each
+period; otherwise it keeps waiting, up to 48 hours, and then keeps the change as "not enough activity to judge".
+Without two days of history before the change, the swing is unknown and only the thresholds above apply.
+
+- **Worse** → the previous settings are restored immediately and you get a message saying exactly what got worse.
+- **Better** → kept, with a message listing the improvements.
+- **Inconclusive** (a threshold was crossed, but within the natural swing) → kept; the channel is then left alone
+  for `SETTLE_DAYS`, like "no measurable difference".
+- **Neither** → kept, reported as "no measurable difference".
+
+Every result shows the swing it was judged against, e.g. *"retries 30.8% → 9% (normal day-to-day swing ±25%)"*.
+It appears in the change history, and future analyses take it into account.
+
+### Smart-device mode for 2.4 GHz
+
+Many homes use 2.4 GHz mainly for smart-home devices: sensors, plugs, cameras. They need a stable connection, not
+speed, and every 2.4 GHz channel change disconnects all of them (some reconnect slowly). With
+`SMART_DEVICE_MODE_2G=true` (the default):
+
+| Rule | Setting |
+|---|---|
+| At least 14 days between 2.4 GHz changes (5 GHz keeps `COOLDOWN_HOURS`) | `COOLDOWN_HOURS_2G` [336] |
+| A 2.4 GHz channel change needs congestion on at least 3 of the last 7 days, not one bad evening | `PROBLEM_DAYS_2G` [3] |
+| 2.4 GHz power is never lowered: distant sensors and cameras need the signal | – |
+| 2.4 GHz results are judged on satisfaction, retries and interference, not link speed | – |
+| Claude is told what each band is for | – |
+
+### No ping-pong
+
+Each move disconnects clients, so the agent avoids wandering back and forth (both bands, `SETTLE_DAYS` [14]):
+
+- it never moves a radio **back** to a channel it left in the last 14 days (moves that were rolled back don't count);
+- after a channel move that made **no measurable difference** (or was inconclusive), the channel is left alone for
+  14 days. Width and power changes are still allowed.
+
+### One change per AP at a time
+
+While a change on an AP is being applied or measured, other changes on that AP wait, so each result shows the
+effect of one change only. Approved changes on a busy AP are applied in the first maintenance window after the
+measurement ends; *Apply now* on a busy AP is refused with an explanation. Other APs aren't held up.
+
+---|---|
 | Satisfaction down 5 or more | Satisfaction up 2 or more |
 | Retries up 5 percentage points or more | Retries down 2 points or more |
 | Interference up 15 points or more | Interference down 8 points or more |
@@ -239,7 +313,7 @@ The agent runs as a Discord **bot** (it connects out to Discord; no ports need o
 | 📡 **Proposal #N** | New proposal | ✅ Approve · ❌ Reject · ⚡ Apply now |
 | | After approval | ⚡ Apply now · ✖️ Cancel |
 | | After it's applied or kept | ↩️ Undo |
-| 🔧 / ✅ / ➖ / ↩️ / ❌ alerts | Applied, verified, rolled back, failed | |
+| 🔧 / ✅ / ➖ / ❔ / ↩️ / ❌ alerts | Applied, improved, no difference, inconclusive, rolled back, failed | |
 | ⚠️ / ✅ | AP offline / back online, controller unreachable | |
 
 Proposal messages are **edited in place** as their status changes, so the channel stays tidy. Only the Discord
@@ -424,8 +498,12 @@ All settings live in `.env`. Defaults in brackets.
 | `MAINTENANCE_WINDOW` [03:00-05:00] | When approved changes are applied |
 | `MAX_CHANGES_PER_WINDOW` [2] | Changes per night, at most |
 | `COOLDOWN_HOURS` [48] | Minimum time between changes to the same radio |
+| `SETTLE_DAYS` [14] | No ping-pong: no return to a channel left within this many days; channel left alone this long after a move without effect |
+| `SMART_DEVICE_MODE_2G` [true] | 2.4 GHz serves smart-home devices: stability before speed |
+| `COOLDOWN_HOURS_2G` [336] | Minimum time between 2.4 GHz changes in smart-device mode |
+| `PROBLEM_DAYS_2G` [3] | Congested days (of the last 7) needed before a 2.4 GHz channel change |
 | `PROPOSAL_EXPIRY_HOURS` [72] | Unanswered proposals expire after this |
-| `VERIFY_HOURS` [12] | Measuring time before keep / roll back |
+| `VERIFY_HOURS` [24] | Measuring time before keep / roll back |
 | `ALLOW_DFS` [false] | Allow 5 GHz DFS channels 52–144 (more clean channels, but radar can force sudden channel changes) |
 | `MAX_WIDTH_5G` [80] | Widest 5 GHz channel allowed |
 | `RETENTION_DAYS` [30] | Days of metrics to keep |
@@ -596,6 +674,7 @@ src/mock-unifi.js         simulated controller for testing
 src/collector.js          polling and metric storage
 src/analyzer/channels.js  Wi-Fi channel maths (frequencies, bonding, overlap)
 src/analyzer/rules.js     rule engine and channel scoring
+src/analyzer/thresholds.js when a radio counts as congested
 src/analyzer/ai.js        Claude review (structured JSON output)
 src/analyzer/index.js     snapshot, safety rules, proposals
 src/executor.js           apply, verify, roll back, approvals

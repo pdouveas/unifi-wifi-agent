@@ -3,6 +3,7 @@ import { db, now, logEvent, kvSet } from './db.js';
 import { config } from './config.js';
 import { notify } from './notify/index.js';
 import { cleanSsid } from './sanitize.js';
+import { isCongested, MIN_SAMPLES_PER_DAY } from './analyzer/thresholds.js';
 
 const prevCounters = new Map(); // ap_mac+band -> {tx_packets, tx_retries}
 const lastState = new Map(); // ap_mac -> state
@@ -25,6 +26,9 @@ const upsertNeighbor = db.prepare(`INSERT INTO neighbors (bssid, essid, band, ch
   ON CONFLICT(bssid) DO UPDATE SET essid=excluded.essid, band=excluded.band, channel=excluded.channel,
    width=excluded.width, signal=excluded.signal, seen_by=excluded.seen_by, last_seen=excluded.last_seen`);
 
+// SQLite accepts null ("no value") but refuses undefined, which is what a field the controller didn't send becomes.
+const sql = (...values) => values.map((v) => (v === undefined ? null : v));
+
 export async function collectOnce(unifi) {
   const ts = now();
   try {
@@ -33,8 +37,8 @@ export async function collectOnce(unifi) {
 
     db.exec('BEGIN');
     for (const ap of aps) {
-      upsertAp.run(ap.mac, ap.id, ap.name, ap.model, ap.ip, ap.state, ap.version, ap.uptime, ap.num_sta,
-        JSON.stringify(ap.radios.map(({ tx_packets, tx_retries, ...r }) => r)), ts);
+      upsertAp.run(...sql(ap.mac, ap.id, ap.name, ap.model, ap.ip, ap.state, ap.version, ap.uptime, ap.num_sta,
+        JSON.stringify(ap.radios.map(({ tx_packets, tx_retries, ...r }) => r)), ts));
 
       for (const r of ap.radios) {
         const key = ap.mac + r.band;
@@ -54,8 +58,8 @@ export async function collectOnce(unifi) {
         const interference = r.cu_total != null && r.cu_self != null ? Math.max(0, r.cu_total - r.cu_self) : null;
 
         if (ap.state === 1) {
-          insertSample.run(ts, ap.mac, ap.name, r.band, r.channel, r.width, r.tx_power_mode, r.tx_power,
-            r.cu_total, r.cu_self, interference, cl.length || r.num_sta, r.satisfaction, retryPct, avgRssi, avgRate);
+          insertSample.run(...sql(ts, ap.mac, ap.name, r.band, r.channel, r.width, r.tx_power_mode, r.tx_power,
+            r.cu_total, r.cu_self, interference, cl.length || r.num_sta, r.satisfaction, retryPct, avgRssi, avgRate));
         }
       }
 
@@ -123,4 +127,22 @@ export function radioStats(apMac, band, sinceTs, untilTs = now()) {
       AVG(CASE WHEN num_sta > 0 THEN avg_rate END) AS avg_rate,
       SUM(CASE WHEN num_sta > 0 THEN 1 ELSE 0 END) AS busy_samples
     FROM radio_samples WHERE ap_mac = ? AND band = ? AND ts >= ? AND ts < ?`).get(apMac, band, sinceTs, untilTs);
+}
+
+/**
+ * How many of the last `days` 24-hour periods were congested for this radio.
+ * Returns { bad, judged }: judged = periods with enough data to decide.
+ */
+export function badDays(apMac, band, days = 7, untilTs = now()) {
+  const start = untilTs - days * 86400_000;
+  const rows = db.prepare(`SELECT
+      CAST((ts - ?) / 86400000 AS INTEGER) AS day, -- whole days: the driver passes numbers as decimals
+      COUNT(*) AS samples,
+      AVG(interference) AS interference,
+      AVG(cu_total) AS cu_total,
+      AVG(CASE WHEN num_sta > 0 THEN retry_pct END) AS retry_pct
+    FROM radio_samples WHERE ap_mac = ? AND band = ? AND ts >= ? AND ts < ?
+    GROUP BY day`).all(start, apMac, band, start, untilTs);
+  const judged = rows.filter((r) => r.samples >= MIN_SAMPLES_PER_DAY);
+  return { bad: judged.filter(isCongested).length, judged: judged.length };
 }

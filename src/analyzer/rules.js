@@ -1,6 +1,12 @@
 // Deterministic RF rules. Produces candidate changes plus per-channel scores that the AI layer also sees.
 import { config } from '../config.js';
 import { spanFor, overlaps, candidateChannels, signalWeight, BAND_LABEL } from './channels.js';
+import { isCongested } from './thresholds.js';
+
+/** Smart-device mode: is this a 2.4 GHz radio whose problem has NOT lasted long enough to justify a channel change? */
+export function notSustained2g(r) {
+  return r.band === 'ng' && config.agent.smartDeviceMode2g && (r.stats.bad_days ?? 0) < config.agent.problemDays2g;
+}
 
 const OWN_AP_PENALTY = 30;
 
@@ -83,8 +89,11 @@ export function runRules({ radios, neighbors, available, apCount }) {
     opts.sort((a, b) => a.score - b.score || b.width - a.width);
     scores[key] = opts.slice(0, 8).map(({ channel, width: w, score }) => ({ channel, width: w, score }));
 
-    const congested = (s.interference ?? 0) >= 25 || (s.cu_total ?? 0) >= 55 || (s.retry_pct ?? 0) >= 15;
-    const sameWidthBest = opts.find((o) => o.width === width);
+    const congested = isCongested(s);
+    // No ping-pong: staying on the current channel is always allowed; moving is not if the radio is settled
+    // (a recent move made no difference) or if the target is a channel it left recently
+    const allowed = (o) => o.channel === r.channel || (!r.channel_settled && !(r.avoid_channels || []).includes(o.channel));
+    const sameWidthBest = opts.find((o) => o.width === width && allowed(o));
     let target = null;
 
     if (r.locked) {
@@ -95,15 +104,17 @@ export function runRules({ radios, neighbors, available, apCount }) {
     }
     // 5 GHz: wide channel is dirty but a 40 MHz one is much cleaner
     if (!r.locked && r.band === 'na' && width >= 80 && congested) {
-      const best40 = opts.find((o) => o.width === 40);
+      const best40 = opts.find((o) => o.width === 40 && allowed(o));
       const bestWide = target || { score: cur.score };
       if (best40 && best40.score + 15 <= bestWide.score) target = best40;
     }
     // 5 GHz: currently narrow, clean 80 MHz available and air is quiet -> more speed
     if (!r.locked && r.band === 'na' && width < 80 && maxWidth5g >= 80 && (s.interference ?? 100) < 15) {
-      const best80 = opts.find((o) => o.width === 80);
+      const best80 = opts.find((o) => o.width === 80 && allowed(o));
       if (best80 && best80.score <= 8) target = best80;
     }
+    // Smart-device mode: every 2.4 GHz channel change disconnects all smart devices → only for lasting problems
+    if (target && notSustained2g(r)) target = null;
 
     if (target) {
       if (target.channel !== r.channel) {
@@ -123,7 +134,8 @@ export function runRules({ radios, neighbors, available, apCount }) {
 
     // ---- transmit power ----
     if (!r.locked) {
-      if (r.band === 'ng' && apCount >= 2 && ['high', 'auto'].includes(r.tx_power_mode)) {
+      // (never in smart-device mode: distant sensors and cameras need the 2.4 GHz signal)
+      if (r.band === 'ng' && !config.agent.smartDeviceMode2g && apCount >= 2 && ['high', 'auto'].includes(r.tx_power_mode)) {
         change.tx_power_mode = 'medium';
         why.push(`2.4 GHz at ${r.tx_power_mode} power with ${apCount} APs makes cells overlap and keeps clients on the slow band`);
         expect.push('more clients choose 5 GHz, less co-channel contention');

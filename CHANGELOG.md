@@ -5,6 +5,35 @@ All notable changes, newest first. Versions follow [semantic versioning](https:/
 
 Each entry says whether you need to change your `.env`.
 
+## 1.4.0
+
+Based on the first week of real use: fewer and better changes, especially on 2.4 GHz.
+
+**`.env`: change `VERIFY_HOURS=12` to `VERIFY_HOURS=24`** (or delete the line). The new settings below are optional;
+their defaults are already active.
+
+### Added
+- **Smart-device mode for 2.4 GHz** (`SMART_DEVICE_MODE_2G`, default on): 14 days between 2.4 GHz changes
+  (`COOLDOWN_HOURS_2G`), a channel change only after congestion on at least 3 of the last 7 days (`PROBLEM_DAYS_2G`),
+  2.4 GHz power is never lowered, results are judged without link speed, and Claude is told the band serves
+  smart-home devices.
+- **No ping-pong** (`SETTLE_DAYS`, default 14): a radio never moves back to a channel it left recently, and its
+  channel is left alone after a move that made no measurable difference.
+- **One change per AP at a time:** other changes on an AP wait while one is being measured; *Apply now* on a busy AP
+  is refused with an explanation.
+- **"Inconclusive" verdict:** effects are compared with the network's own day-to-day swing. Improvements must be
+  bigger than the swing, deteriorations bigger than half of it; anything in between is reported as inconclusive.
+- Tests for all of the above, including replays of the real week that led to these changes.
+
+### Changed
+- Verification now compares a full day after a change with the full day before (`VERIFY_HOURS` default 12 → 24).
+
+### Fixed
+- A restarting controller caused "Cannot read properties of null (reading 'filter')": an empty answer is now
+  reported clearly and retried on the next poll.
+- A restarting controller caused "Provided value cannot be bound to SQLite parameter 8": fields the controller
+  hasn't reported yet are stored as empty instead.
+
 ## 1.3.1
 
 ### Security

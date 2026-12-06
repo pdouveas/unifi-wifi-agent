@@ -69,8 +69,15 @@ export const config = {
     maintenanceWindow: env.MAINTENANCE_WINDOW || '03:00-05:00',
     maxChangesPerWindow: num(env.MAX_CHANGES_PER_WINDOW, 2),
     cooldownHours: num(env.COOLDOWN_HOURS, 48),
+    // Smart-device mode: 2.4 GHz serves smart-home devices (sensors, plugs, cameras) → stability before speed
+    smartDeviceMode2g: bool(env.SMART_DEVICE_MODE_2G, true),
+    cooldownHours2g: num(env.COOLDOWN_HOURS_2G, 336), // 14 days between 2.4 GHz changes
+    problemDays2g: num(env.PROBLEM_DAYS_2G, 3), // a 2.4 GHz channel change needs a problem on this many of the last 7 days
+    // No ping-pong: don't return to a channel left within this many days, and leave a channel alone this long
+    // after a change that made no measurable difference
+    settleDays: num(env.SETTLE_DAYS, 14),
     proposalExpiryHours: num(env.PROPOSAL_EXPIRY_HOURS, 72),
-    verifyHours: num(env.VERIFY_HOURS, 12),
+    verifyHours: num(env.VERIFY_HOURS, 24),
     allowDfs: bool(env.ALLOW_DFS, false),
     maxWidth5g: num(env.MAX_WIDTH_5G, 80),
     retentionDays: num(env.RETENTION_DAYS, 30),

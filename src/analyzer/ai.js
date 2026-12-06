@@ -24,6 +24,13 @@ Principles:
   together and cells overlap. Don't set every AP to high.
 - Judge success by client outcomes (satisfaction, retries, link rate), not by maximum settings.
 - Respect locked radios (cooldown after a recent change) and changes that were rolled back or rejected recently.
+- If constraints.band_roles says 2.4 GHz serves smart-home devices: every 2.4 GHz channel change disconnects all of
+  them, and some (cameras, cheap sensors) reconnect slowly or not at all. Only propose a 2.4 GHz change for a
+  problem that has lasted several days (see congested_days_last_7), never lower 2.4 GHz power, and don't use link
+  speed as an argument there. Prefer leaving 2.4 GHz alone when results of earlier changes were mixed.
+- No ping-pong: never move a radio to a channel in its recently_left_channels, and don't change the channel of a
+  radio whose channel_settled_until is set (an earlier move made no measurable difference). The safety rules block
+  these anyway, so proposing them only wastes a proposal.
 - The rule engine's candidates are a good starting point but may be naive: accept, adjust or drop them, and add
   your own if the data justifies it. It's fine to propose nothing.
 

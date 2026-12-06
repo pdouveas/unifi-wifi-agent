@@ -39,6 +39,12 @@ function pinnedConnector(client) {
   };
 }
 
+/** The controller should answer with a list. While it is starting up it may send nothing: say so clearly. */
+function asList(data, what) {
+  if (Array.isArray(data)) return data;
+  throw new Error(`The controller returned no data for ${what} (it may still be starting up). Retrying on the next poll.`);
+}
+
 /** Turn undici's generic "fetch failed" into the real reason plus what to check. */
 export function explainNetworkError(err, url) {
   const cause = err.cause || err;
@@ -217,7 +223,7 @@ export class UnifiClient {
   // ---------- Normalized readers ----------
 
   async getRawDevices() {
-    const data = await this.request('GET', this.sitePath('/stat/device'));
+    const data = asList(await this.request('GET', this.sitePath('/stat/device')), 'devices');
     return data.filter((d) => d.type === 'uap');
   }
 
@@ -227,7 +233,7 @@ export class UnifiClient {
   }
 
   async getClients() {
-    const data = await this.request('GET', this.sitePath('/stat/sta'));
+    const data = asList(await this.request('GET', this.sitePath('/stat/sta')), 'clients');
     return data
       .filter((c) => !c.is_wired && c.ap_mac)
       .map((c) => ({
@@ -251,7 +257,7 @@ export class UnifiClient {
     } catch {
       data = await this.request('GET', this.sitePath('/stat/rogueap'));
     }
-    return data
+    return asList(data, 'neighbouring networks')
       .filter((n) => n.channel)
       .map((n) => ({
         bssid: n.bssid,

@@ -13,6 +13,7 @@ process.env.DISCORD_BOT_TOKEN = '';
 
 const { spanFor, overlaps, bondGroup, supportsWidth, candidateChannels } = await import('../src/analyzer/channels.js');
 const { runRules } = await import('../src/analyzer/rules.js');
+const configModule = await import('../src/config.js');
 const { compare } = await import('../src/executor.js');
 const { cleanSsid, cleanText } = await import('../src/sanitize.js');
 const { hostAllowed } = await import('../src/security.js');
@@ -69,12 +70,19 @@ test('rule engine leaves a locked radio alone', () => {
   assert.equal(candidates.length, 0);
 });
 
-test('rule engine lowers 2.4 GHz power when there are several APs', () => {
+test('2.4 GHz power with several APs: lowered normally, never in smart-device mode', () => {
   const radio = busyRadio({ band: 'ng', channel: 6, width: 20, stats: { cu_total: 20, interference: 5, num_sta: 2, retry_pct: 2, busy_samples: 50 } });
-  const one = runRules({ radios: [radio], neighbors: [], available, apCount: 1 });
-  const two = runRules({ radios: [radio], neighbors: [], available, apCount: 2 });
-  assert.equal(one.candidates.length, 0);
-  assert.equal(two.candidates[0].change.tx_power_mode, 'medium');
+  const { config } = configModule;
+  const saved = config.agent.smartDeviceMode2g;
+  try {
+    config.agent.smartDeviceMode2g = false;
+    assert.equal(runRules({ radios: [radio], neighbors: [], available, apCount: 1 }).candidates.length, 0);
+    assert.equal(runRules({ radios: [radio], neighbors: [], available, apCount: 2 }).candidates[0].change.tx_power_mode, 'medium');
+    config.agent.smartDeviceMode2g = true;
+    assert.equal(runRules({ radios: [radio], neighbors: [], available, apCount: 2 }).candidates.length, 0);
+  } finally {
+    config.agent.smartDeviceMode2g = saved;
+  }
 });
 
 test('verification verdicts: worse, better, neutral', () => {
